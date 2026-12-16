@@ -525,6 +525,7 @@ app.use((req, res, next) => {
   if (["GET", "HEAD", "OPTIONS"].includes(req.method) || req.path.startsWith("/api/")) return next();
   if (req.path === "/unsubscribe") return next();
   if (req.get("Origin") === PUBLIC_ORIGIN) return next();
+  console.warn(`[csrf] blocked ${req.method} ${req.originalUrl} origin=${JSON.stringify(req.get("Origin") || null)} ip=${getClientIp(req)}`);
   return res.status(403).type("text/plain").send("Forbidden request origin.");
 });
 
@@ -539,6 +540,11 @@ app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
   const upload = classifyUploadError(err, getCopy(req));
   if (upload) {
     if (req.file) storage.discardTemp(req.file);
+    safety.recordRefusal(req.sender || safety.who(req), {
+      kind: "post",
+      outcome: upload.code || "upload_error",
+      detail: upload.detail || ""
+    }).catch(() => {});
     return res.status(upload.status).json({ error: upload.message });
   }
   const status = Number.isInteger(err.status) && err.status >= 400 && err.status < 500 ? err.status : 500;
@@ -580,6 +586,15 @@ if (storage.servesFromApp()) {
     // this is safe and keeps repeat views off the bucket entirely.
     res.setHeader("Cache-Control", "public, max-age=604800");
 
+    if (req.method === "HEAD") {
+      upstream.body?.cancel?.().catch(() => {});
+      return res.end();
+    }
+    if (req.destroyed || res.destroyed || res.writableEnded) {
+      upstream.body?.cancel?.().catch(() => {});
+      return;
+    }
+
     // pipeline, not pipe: an unhandled 'error' on this stream took the
     // whole process down. A slow or aborted read from the bucket made the
     // Readable emit 'error' with nobody listening, which in Node is a
@@ -589,7 +604,13 @@ if (storage.servesFromApp()) {
       await pipeline(Readable.fromWeb(upstream.body), res);
     } catch (err) {
       // The client going away mid-download is normal, not a fault.
-      const clientGone = ["ERR_STREAM_PREMATURE_CLOSE", "ECONNRESET", "EPIPE"].includes(err.code);
+      const clientGone = res.destroyed || req.aborted || [
+        "ERR_STREAM_PREMATURE_CLOSE",
+        "ERR_STREAM_UNABLE_TO_PIPE",
+        "ABORT_ERR",
+        "ECONNRESET",
+        "EPIPE"
+      ].includes(err.code);
       if (!clientGone) console.error(`[uploads] stream failed for ${filename}: ${err.message}`);
       if (!res.headersSent) res.sendStatus(502);
       else res.destroy();
@@ -1098,12 +1119,20 @@ async function uploadRefusal(req, res, status, message) {
  * form, or that has used its posts for the hour. See lib/posts.js. */
 async function reserveUploadSlot(req, res, next) {
   const t = getCopy(req);
-  if (!req.session.uploaderId) return await uploadRefusal(req, res, 400, t.uploadNeedsForm);
+  if (!req.session.uploaderId) {
+    await safety.recordRefusal(safety.who(req, { userId: req.user?.id }), { kind: "post", outcome: "no_session_cookie" });
+    return await uploadRefusal(req, res, 400, t.uploadNeedsForm);
+  }
   req.sender = safety.who(req, { deviceId: req.session.uploaderId, userId: req.user?.id });
-  if (await safety.bannedKey(req.sender)) return await uploadRefusal(req, res, 403, t.banned);
+  const matchedBan = await safety.bannedKey(req.sender);
+  if (matchedBan) {
+    await safety.recordRefusal(req.sender, { kind: "post", outcome: "banned", detail: matchedBan });
+    return await uploadRefusal(req, res, 403, t.banned);
+  }
   req.uploadKeys = posts.quotaKeys(req, req.session.uploaderId);
   const wait = posts.reserveUpload(req.uploadKeys);
   if (!wait) return next();
+  await safety.recordRefusal(req.sender, { kind: "post", outcome: "rate_limited", detail: `retry ${wait}s` });
   res.setHeader("Retry-After", String(wait));
   return await uploadRefusal(req, res, 429, posts.quotaMessage(getLang(req), wait));
 }
@@ -1873,7 +1902,7 @@ async function renderListingForm(req, res, { values = {}, error = "", status = 2
         <label>${t.marketFieldDesc} <textarea name="description" maxlength="2000" rows="6">${escapeHtml(values.description)}</textarea></label>
         <label>${t.marketFieldPrice} <input name="price" inputmode="decimal" maxlength="12" placeholder="${escapeHtml(t.marketPriceOffer)}" value="${escapeHtml(values.price)}"></label>
         <label>${t.marketFieldPhoto} <small class="upload-limits">${escapeHtml(t.marketPhotoHint.replace("{limit}", `${mb}MB`))}</small>
-          <input name="photo" type="file" required accept="image/jpeg,image/png,image/gif,image/webp"></label>
+          <input name="photo" type="file" required accept="image/jpeg,image/png,image/gif,image/webp,image/avif"></label>
         <p class="listing-rules">${t.marketSellerNote.replace("{name}", escapeHtml(req.user.name))}</p>
         <p class="listing-rules">${t.marketRulesNote.replace("{terms}", `<a href="${withLang(req, "/terms")}">${t.termsFooterLink}</a>`)}</p>
         <button type="submit">${t.marketSubmit}</button>
@@ -1899,7 +1928,11 @@ function receivePhoto(req, res) {
 app.post("/marketplace/new", refuseWhilePaused, requireNamedUser, listingCreateLimit, async (req, res) => {
   const t = getCopy(req);
   const sender = safety.who(req, { deviceId: req.session.uploaderId, userId: req.user.id });
-  if (await safety.bannedKey(sender)) return await renderListingForm(req, res, { error: t.banned, status: 403 });
+  const matchedBan = await safety.bannedKey(sender);
+  if (matchedBan) {
+    await safety.recordRefusal(sender, { kind: "listing", outcome: "banned", detail: matchedBan });
+    return await renderListingForm(req, res, { error: t.banned, status: 403 });
+  }
   const uploadError = await receivePhoto(req, res);
   const values = { title: req.body?.title, description: req.body?.description, price: req.body?.price };
   if (uploadError) {
@@ -1909,6 +1942,11 @@ app.post("/marketplace/new", refuseWhilePaused, requireNamedUser, listingCreateL
     const classified = classifyUploadError(uploadError, t);
     if (!classified && uploadError.name !== "MulterError") throw uploadError;
     const status = uploadError.code === "LIMIT_FILE_SIZE" ? 413 : classified ? classified.status : 400;
+    await safety.recordRefusal(sender, {
+      kind: "listing",
+      outcome: classified?.code || "bad_photo",
+      detail: classified?.detail || uploadError.code || uploadError.message
+    });
     const message = t.marketErrPhoto.replace("{limit}", `${Math.round(IMAGE_LIMIT / (1024 * 1024))}MB`);
     return await renderListingForm(req, res, { values, error: message, status });
   }
@@ -2608,11 +2646,21 @@ app.get("/admin/safety", requireAdmin, async (req, res) => {
   ]);
   const scope = kinds.includes(kind) ? `${kind} #${Number(id)}` : ip ? `IP ${ip}` : device ? `device ${device}` : "";
   const targetHref = (r) => r.kind === "post" ? `/post/${r.target_id}` : r.kind === "listing" ? `/admin/marketplace` : `/admin/comments`;
-  const banButton = (key, label) => `
-    <form method="post" action="${withLang(req, "/admin/ban")}" class="inline-form" data-confirm="${escapeHtml(t.safetyConfirmBan.replace("{key}", key))}">
+  const bannedSet = new Set(bans.map((b) => b.key));
+  const rowContext = (r) => {
+    const base = r.target_id ? `${r.kind} #${r.target_id}` : `${r.kind} (${r.outcome})`;
+    return r.target_label ? `${base}: "${r.target_label.slice(0, 60)}"` : base;
+  };
+  const banButton = (key, label, context) => {
+    if (bannedSet.has(key)) return `<small class="banned-tag">[${escapeHtml(t.safetyBannedBadge)}]</small>`;
+    const confirmKey = context ? `${key} [${context}]` : key;
+    return `
+    <form method="post" action="${withLang(req, "/admin/ban")}" class="inline-form" data-confirm="${escapeHtml(t.safetyConfirmBan.replace("{key}", confirmKey))}">
       <input type="hidden" name="key" value="${escapeHtml(key)}">
+      <input type="hidden" name="reason" value="${escapeHtml(context || "")}">
       <button class="danger" type="submit">${label}</button>
     </form>`;
+  };
   const filter = (param, value) => `<a href="${withLang(req, `/admin/safety?${param}=${encodeURIComponent(value)}`)}">${escapeHtml(value)}</a>`;
 
   await renderPage(req, res, {
@@ -2628,7 +2676,7 @@ app.get("/admin/safety", requireAdmin, async (req, res) => {
       <h2>${t.safetyBans}</h2>
       ${bans.length ? `<ul class="ban-list">${bans.map((b) => `
         <li>
-          <code>${escapeHtml(b.key)}</code> ${b.reason ? escapeHtml(b.reason) : ""} <small>${formatDate(b.created_at)}</small>
+          <code>${escapeHtml(b.key)}</code> ${b.reason ? `&mdash; <span>${escapeHtml(b.reason)}</span> ` : ""}<small>${formatDate(b.created_at)}</small>
           <form method="post" action="${withLang(req, "/admin/unban")}" class="inline-form">
             <input type="hidden" name="key" value="${escapeHtml(b.key)}">
             <button type="submit">${t.safetyUnban}</button>
@@ -2637,19 +2685,22 @@ app.get("/admin/safety", requireAdmin, async (req, res) => {
       <div class="table-wrap">
         <table>
           <thead><tr><th>${t.date}</th><th>${t.kind}</th><th>${t.safetyOutcome}</th><th>IP</th><th>${t.safetyDevice}</th><th>${t.safetyBrowser}</th><th></th></tr></thead>
-          <tbody>${rows.length ? rows.map((r) => `
+          <tbody>${rows.length ? rows.map((r) => {
+            const ctx = rowContext(r);
+            return `
             <tr>
               <td>${formatDate(r.created_at)}</td>
-              <td>${r.target_id ? `<a href="${withLang(req, targetHref(r))}">${escapeHtml(r.kind)} #${r.target_id}</a>` : escapeHtml(r.kind)}${r.user_id ? `<br><small>${t.safetyAccount} #${r.user_id}</small>` : ""}</td>
+              <td>${r.target_id ? `<a href="${withLang(req, targetHref(r))}">${escapeHtml(r.kind)} #${r.target_id}</a>` : escapeHtml(r.kind)}${r.target_label ? `<br><small>${escapeHtml(r.target_label.slice(0, 60))}</small>` : ""}${r.user_id ? `<br><small>${t.safetyAccount} #${r.user_id}</small>` : ""}</td>
               <td>${escapeHtml(r.outcome)}</td>
               <td>${r.ip ? filter("ip", r.ip) : "-"}</td>
               <td>${r.device_id ? filter("device", r.device_id) : "-"}</td>
               <td><small>${escapeHtml(r.user_agent || "-")}${r.lang ? ` &middot; ${escapeHtml(r.lang)}` : ""}</small></td>
               <td>
-                ${r.ip ? banButton(`ip:${r.ip}`, t.safetyBanIp) : ""}
-                ${r.device_id ? banButton(`device:${r.device_id}`, t.safetyBanDevice) : ""}
+                ${r.ip ? banButton(`ip:${r.ip}`, t.safetyBanIp, ctx) : ""}
+                ${r.device_id ? banButton(`device:${r.device_id}`, t.safetyBanDevice, ctx) : ""}
               </td>
-            </tr>`).join("") : `<tr><td colspan="7">${t.safetyEmpty}</td></tr>`}</tbody>
+            </tr>`;
+          }).join("") : `<tr><td colspan="7">${t.safetyEmpty}</td></tr>`}</tbody>
         </table>
       </div>
     `
@@ -2657,12 +2708,14 @@ app.get("/admin/safety", requireAdmin, async (req, res) => {
 });
 
 app.post("/admin/ban", requireAdmin, async (req, res) => {
-  await safety.ban(req.body.key, req.body.reason);
+  const ok = await safety.ban(req.body.key, req.body.reason);
+  if (ok) console.warn(`[admin] banned ${req.body.key}${req.body.reason ? ` (${req.body.reason})` : ""} by ip=${getClientIp(req)}`);
   res.redirect(withLang(req, "/admin/safety"));
 });
 
 app.post("/admin/unban", requireAdmin, async (req, res) => {
   await safety.unban(req.body.key);
+  console.warn(`[admin] unbanned ${req.body.key} by ip=${getClientIp(req)}`);
   res.redirect(withLang(req, "/admin/safety"));
 });
 
@@ -3237,6 +3290,11 @@ app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
   const upload = classifyUploadError(err, t);
   if (upload) {
     if (req.file) storage.discardTemp(req.file);
+    safety.recordRefusal(req.sender || safety.who(req), {
+      kind: "post",
+      outcome: upload.code || "upload_error",
+      detail: upload.detail || ""
+    }).catch(() => {});
     if (req.path.startsWith("/api/") || wantsJson(req)) return res.status(upload.status).json({ error: upload.message });
     res.status(upload.status);
     return renderPage(req, res, {
@@ -3314,6 +3372,7 @@ async function purgeTrash() {
 
 async function main() {
   await initDb();
+  console.log(`[storage] ${storage.describe()}`);
   await ai.start();
   moderation.warmUp();
 
