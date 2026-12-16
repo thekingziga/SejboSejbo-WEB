@@ -294,6 +294,31 @@ function renderCard(upload_, req) {
   `;
 }
 
+const PLAY_STORE_URL = "https://play.google.com/store/apps/details?id=com.thekingziga.sejbosejbo";
+
+function renderAppBadgeItems(t) {
+  return [
+    { name: "Windows", icon: "&#128421;", href: null },
+    { name: "Android", icon: "&#129302;", href: PLAY_STORE_URL },
+    { name: "iPhone", icon: "&#128241;", href: null },
+    { name: "macOS", icon: "&#128187;", href: null }
+  ]
+    .map(({ name, icon, href }) =>
+      href
+        ? `
+        <a class="app-badge app-badge-live" href="${href}" target="_blank" rel="noopener noreferrer">
+          <span class="app-badge-icon" aria-hidden="true">${icon}</span>
+          <span class="app-badge-text"><small>${t.appGooglePlay}</small>${name}</span>
+        </a>`
+        : `
+        <button type="button" class="app-badge" data-app-badge="${name}">
+          <span class="app-badge-icon" aria-hidden="true">${icon}</span>
+          <span class="app-badge-text"><small>${t.appComingSoon}</small>${name}</span>
+        </button>`
+    )
+    .join("");
+}
+
 function layout({ title, body, stats, req, ogImage, ogDescription, nonce = "", bodyClass = "", hideStatsBar = false, noindex = false }) {
   const lang = getLang(req);
   const t = getCopy(req);
@@ -381,7 +406,7 @@ function layout({ title, body, stats, req, ogImage, ogDescription, nonce = "", b
       <img class="mobile-gate-logo" src="/public/logo.png" alt="">
       <h2>${t.mobileGateTitle}</h2>
       <p>${t.mobileGateBody}</p>
-      <a class="mobile-gate-app" href="${withLang(req, "/#app")}" data-mobile-gate-dismiss>${t.mobileGateApp}</a>
+      <a class="mobile-gate-app" href="${PLAY_STORE_URL}" target="_blank" rel="noopener noreferrer" data-fallback-href="${withLang(req, "/#app")}" data-mobile-gate-dismiss>${t.mobileGateApp}</a>
       <button type="button" class="mobile-gate-no" data-mobile-gate-dismiss>${t.mobileGateContinue}</button>
     </div>
   </div>
@@ -774,21 +799,9 @@ async function renderForumHome(req, res) {
   const appHtml = `
     <p class="fx-app-sub">${t.appSub}</p>
     <div class="badge-row fx-badge-row">
-      ${[
-        ["Windows", "&#128421;"],
-        ["Android", "&#129302;"],
-        ["iPhone", "&#128241;"],
-        ["macOS", "&#128187;"]
-      ]
-        .map(
-          ([name, icon]) => `
-        <button type="button" class="app-badge" data-app-badge="${name}">
-          <span class="app-badge-icon" aria-hidden="true">${icon}</span>
-          <span class="app-badge-text"><small>${t.appComingSoon}</small>${name}</span>
-        </button>`
-        )
-        .join("")}
-    </div>`;
+      ${renderAppBadgeItems(t)}
+    </div>
+    <output class="app-badge-status fx-app-badge-status" data-app-badge-status></output>`;
 
   await renderPage(req, res, {
     title: t.homeTitle,
@@ -908,26 +921,11 @@ app.get("/", async (req, res) => {
         <div class="grid">${cards}</div>
       </section>
 
-      <section class="app-badges">
+      <section id="app" class="app-badges">
         <h2>${t.appHeading}</h2>
         <p>${t.appSub}</p>
         <div class="badge-row">
-          <button type="button" class="app-badge" data-app-badge="Windows">
-            <span class="app-badge-icon" aria-hidden="true">&#128421;</span>
-            <span class="app-badge-text"><small>${t.appComingSoon}</small>Windows</span>
-          </button>
-          <button type="button" class="app-badge" data-app-badge="Android">
-            <span class="app-badge-icon" aria-hidden="true">&#129302;</span>
-            <span class="app-badge-text"><small>${t.appComingSoon}</small>Android</span>
-          </button>
-          <button type="button" class="app-badge" data-app-badge="iPhone">
-            <span class="app-badge-icon" aria-hidden="true">&#128241;</span>
-            <span class="app-badge-text"><small>${t.appComingSoon}</small>iPhone</span>
-          </button>
-          <button type="button" class="app-badge" data-app-badge="macOS">
-            <span class="app-badge-icon" aria-hidden="true">&#128187;</span>
-            <span class="app-badge-text"><small>${t.appComingSoon}</small>macOS</span>
-          </button>
+          ${renderAppBadgeItems(t)}
         </div>
         <output class="app-badge-status" data-app-badge-status></output>
       </section>

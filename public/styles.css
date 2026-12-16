@@ -375,10 +375,27 @@ button:hover,
   padding: 10px 16px;
   font: 900 16px var(--font-bad);
   box-shadow: 4px 4px 0 var(--pink);
+  text-decoration: none;
+  cursor: pointer;
 }
 
 .app-badge:hover {
   box-shadow: 3px 3px 0 var(--pink);
+}
+
+.app-badge-live {
+  box-shadow: 4px 4px 0 var(--hot);
+}
+
+.app-badge-live:hover {
+  box-shadow: 3px 3px 0 var(--hot);
+  transform: translate(1px, 1px);
+}
+
+.app-badge-live .app-badge-text small {
+  color: var(--hot);
+  opacity: 1;
+  font-weight: 900;
 }
 
 .app-badge-icon {
@@ -1897,6 +1914,16 @@ footer {
   font-size: 12px;
   gap: 6px;
   box-shadow: 3px 3px 0 var(--pink);
+}
+
+.fx-badge-row .app-badge-live {
+  box-shadow: 3px 3px 0 var(--hot);
+}
+
+.fx-app-badge-status {
+  margin-top: 8px;
+  min-height: 0;
+  font-size: 11px;
 }
 
 .fx-badge-row .app-badge-icon {
