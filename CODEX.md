@@ -2,35 +2,29 @@
 
 ## Site and deployment
 
-- Project: `sejbosejbo.fyi`, Node/Express application, current source version 1.44.2.
+- Project: `sejbosejbo.fyi`, Node/Express application, current source version `1.45.0`.
 - Production Docker host: `192.168.69.29` (user `ldocker`).
 - pfSense/HAProxy terminates HTTPS and forwards traffic to the application.
-- The deployed application has an admin-only preview for visible, hidden, held, reported, and soft-deleted posts.
+- Primary S3 object storage (`2026-12-13`): migrated to TrueNAS S3 at `http://192.168.69.3:9000`, bucket `sejbosejbobackup`, region `eu-si-lj` (updated in both `/opt/sejbosejbo/.env` and `/opt/sejbosejbo-worker/worker.env`, keeping MEGA S4 as `S3_MIRROR_*`).
+- Local workspace moved to `D:\Users\zigav\Documents\PROJECT\SEJBOSEJBO\sejbosejbo.fyi`.
+- Do not change the Docker port binding unless the user explicitly revisits it.
+- Update this file with useful operational context in every chat (without any secrets or API keys) so other agents can continue safely.
 
-## Current work — 2026-10-15
+## Recent work — 2026-12-17 (v1.45.0)
 
-The user asked for a deep bug review and authorised fixes for all findings except Docker port exposure. Do not change the Docker port binding unless the user explicitly revisits it.
+1. **Structured upload & write refusal logging (`lib/safety.js`, `lib/posts.js`, `lib/upload.js`, `lib/api.js`, `lib/marketplaceApi.js`, `server.js`)**:
+   - All previously silent rejections (ban matches, unsupported MIME types with exact MIME & filename, oversize uploads, missing upload session cookies, rate limits, CSRF Origin blocks, and S3 commit errors) now log immediately to container logs and (throttled per IP/device) into `safety_log`.
+   - Fixed `502` storage commit errors in `lib/posts.js` showing `uploadFailedGeneric` instead of `notEnoughBody`.
+   - Added startup `[storage] ...` configuration summary log.
+2. **Anti-misclick `/admin/safety` UI & ban context (`server.js`, `lib/db.js`, `lib/i18n.js`)**:
+   - Safety queries now join post/listing titles and comment previews (`target_label`) directly into `/admin/safety`.
+   - Row ban buttons automatically populate `bans.reason` with the target context, include that context in the confirmation prompt, replace already-banned buttons with a `[banned]` badge, and log admin ban/unban actions.
+3. **AVIF & `/uploads` streaming hardening (`lib/upload.js`, `lib/storage.js`, `server.js`)**:
+   - Enabled `image/avif` uploads across posts and marketplace listings (`sharp` verified decoding AVIF in production).
+   - Handled `HEAD /uploads/:filename` and premature client disconnects cleanly without spurious `ERR_STREAM_UNABLE_TO_PIPE` errors.
 
-Approved fixes:
+## Deployment & source control status
 
-1. Use a configured public site URL instead of request Host headers when generating absolute URLs.
-2. Force upload file extensions from the accepted MIME type.
-3. Reject malformed numeric admin route IDs cleanly.
-4. Paginate the admin upload list.
-5. Add CSRF protection to browser, cookie-authenticated write routes (with /unsubscribe token-based exemption).
-
-The user requested that this file be updated with useful context in every chat so other agents can continue safely.
-
-## Deployment status
-
-- Version 1.44.2 was successfully built on the Docker host via BuildKit.
-- Published to Docker Hub as `thekingziga/sejbosejbo:1.44.2` and `thekingziga/sejbosejbo:latest`.
-- Deployed to the live stack on `192.168.69.29`; `/health` verified reporting `1.44.2`.
-
-## Source control
-
-- Initialized Git repository tracking `https://github.com/thekingziga/SejboSejbo-WEB.git` on branch `main`.
-- Reorganized project from legacy `website/` subfolder layout to the root directory layout used by current tooling and Dockerfile.
-- Preserved existing documentation in `docs/` (`api.md`, `API_PROMPT.md`, `PRIVACY_PROMPT.md`, `STORE_LISTING.md`).
-- Version `1.44.2` committed locally to `main`.
-- Ready to push to GitHub as soon as authentication (PAT or Git Credential Manager) is provided.
+- `v1.45.0` built on `192.168.69.29` and deployed live; `/health` reports `{"ok":true,"version":"1.45.0"}`.
+- Note: `ldocker`'s Docker Hub login on `192.168.69.29` returned `unauthorized` (token expired since Oct 2026); run `docker login` as `ldocker` on `192.168.69.29` to resume automatic Docker Hub pushes.
+- Repository branches: `main` (clean self-hostable template) and `live` (operational server branch with `CODEX.md`).
