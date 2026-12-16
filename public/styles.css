@@ -1118,6 +1118,13 @@ td {
   display: inline-flex;
 }
 
+.banned-tag {
+  display: inline-block;
+  margin-right: 6px;
+  font-weight: 700;
+  color: var(--bad);
+}
+
 .held-reason {
   display: block;
   margin-top: 4px;
