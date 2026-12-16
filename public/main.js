@@ -753,6 +753,15 @@ document.querySelectorAll("[data-subscribe-form]").forEach((form) => {
   const gate = document.querySelector("[data-mobile-gate]");
   if (!gate) return;
 
+  // Android is live on Google Play; iOS is still coming soon, so iPhones
+  // jump to the #app panel instead of opening a Play Store link.
+  const appLink = gate.querySelector(".mobile-gate-app[data-fallback-href]");
+  if (appLink && /iPhone|iPad|iPod/i.test(navigator.userAgent || "")) {
+    appLink.href = appLink.dataset.fallbackHref;
+    appLink.removeAttribute("target");
+    appLink.removeAttribute("rel");
+  }
+
   const KEY = "sejbosejbo_mobile_notice";
   const isSmall = window.matchMedia("(max-width: 720px)").matches;
   if (!isSmall) return;
